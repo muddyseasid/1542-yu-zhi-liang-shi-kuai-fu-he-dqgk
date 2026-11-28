@@ -1,6 +1,6 @@
 # 预制梁试块复核
 
-构件厂试验员用这套工作台处理蒸养强度风险分类与试块复检。进入工作台可调整本班复核额度，查看每张预制梁批的预测、命中规则和处置，导出单班可复算记录。
+构件厂试验员用这套工作台处理蒸养强度风险分类与试块复检。进入工作台可调整本班复核额度，查看每张预制梁批的预测、命中规则和处置，导出单班复算包并逐批验收。
 
 ## 本地运行
 
@@ -12,6 +12,8 @@ docker compose up -d --build
 
 ```sh
 docker compose exec -T app python -m beamcure.entry evaluate --capacity 8 --strategy focus
+docker compose exec -T app python -m beamcure.entry package --output /tmp/package.json
+docker compose exec -T app python -m beamcure.entry accept --package /tmp/package.json --records sample_data/beam_register_sample.json --sign
 docker compose exec -T app pytest -q
 docker compose down --remove-orphans
 ```

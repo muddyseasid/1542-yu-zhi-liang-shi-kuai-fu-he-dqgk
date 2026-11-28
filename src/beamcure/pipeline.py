@@ -10,6 +10,7 @@ from .cube_validation import service as calibration_service
 from .recipe_shift import service as monitor_service
 from .retest_press import service as dispatch_service
 from .casting_release import service as audit_service
+from .casting_release import recompute as recompute_service
 from .curing_windows import contracts as window_contract
 
 PRESET = Path(__file__).resolve().parents[2] / 'sample_data' / 'beam_register_sample.json'
@@ -123,6 +124,13 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
     allocation = dispatch_service.plan_jobs(checked_live,drift.domain,capacity,mode)
     closed = dossier.seal(allocation,mode)
     intake,windows,state,features,kernel = dossier.accepted,dossier.history,dossier.feature_stamp,dossier.prepared,dossier.forecaster
+    frozen_policy = dispatch_service.Policy.select(capacity,mode)
+    # 复算包只带冻结口径、分类器、试块校准和当班批次；训练与校准实绩留在工作台。
+    package = recompute_service.build_recompute_package(
+        closed.stamp,as_of,state,kernel,fitted_calibration,frozen_policy,mode,
+        drift.domain,checked_live,list(windows.live),allocation)
+    # 工作台用本班量测逐批验收，供交班核对每批签收依据；未核批次不会混入已核结果。
+    acceptance = recompute_service.verify_recompute_package(package,dossier.raw_forms)
     scored = estimates['live']
     performance = calibration_service.performance(evaluated)
     coverage = monitor_service.coverage_by_group(features.calibration,features.live)
@@ -152,7 +160,7 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
         stage_at(4, f'{fitted_calibration.method} · {performance.status} · {performance.count} 条回放实绩', calibration_service.calibration_evidence(performance) + [overtime] + sector),
         stage_at(5, f'{drift.status} · {len(drift.domain)} 张单据需外推判读', monitor_service.shift_evidence(drift, coverage) + operating_shift),
         stage_at(6, f'本班占用 {allocation.capacity-allocation.balance} / {allocation.capacity} 个工位单位', dispatch_service.action_evidence(allocation) + dispatch_service.operating_group(checked_live, allocation)),
-        stage_at(7, f'处置凭证 {closed.stamp} · 额度守恒', audit_service.reconciliation_evidence(closed) + field_evidence['执行业务单']),
+        stage_at(7, f'处置凭证 {closed.stamp} · 额度守恒 · 复算已核收 {acceptance["已核收"]} / 待核 {acceptance["待核"]}', audit_service.reconciliation_evidence(closed) + field_evidence['执行业务单']),
     ]
     details[6]['operating_rows'] = operating_rows
     details[6]['operating_title'] = '试块见证排组'
@@ -169,6 +177,10 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
         row['joint_experiments'] = feature_service.render_joint_experiments(current,state,estimate)
     details[7]['records'].extend(audit_service.site_checklist(row_list))
     details[7]['records'].extend(audit_service.intervention_summary(row_list))
+    details[7]['records'].extend(recompute_service.acceptance_evidence(acceptance))
+    details[7]['recompute_package'] = package
+    details[7]['acceptance'] = {key: acceptance[key] for key in
+                                ('package_id','package_hash','counts','fully_verified','已核收','待核','pending_keys')}
     overview_report = {'capacity' : capacity, 'mode': mode, 'as_of': as_of, 'sample_hash': closed.batch_hash,
               'policy_hash': closed.policy_hash, 'feature_stamp': state.fingerprint,
               'model': kernel.name, 'run_id': closed.stamp, 'object_name': DISPLAY['object_name'],
@@ -178,7 +190,10 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
  'binder_kg': ('胶凝料用量', 'kg/m³'),
  'water_pct': ('水胶质量比', '%'),
  'probe_gap': ('两探头温差', '℃'),
- 'age_hours': ('脱模前龄期', 'h')}, 'metrics': overview, 'performance': replay_metrics(performance), 'rows': row_list, 'series': points}
+ 'age_hours': ('脱模前龄期', 'h')}, 'metrics': overview, 'performance': replay_metrics(performance), 'rows': row_list, 'series': points,
+              'recompute_package': package,
+              'acceptance': {key: acceptance[key] for key in
+                             ('package_id','package_hash','counts','fully_verified','已核收','待核','pending_keys')}}
     return overview_report
 
 

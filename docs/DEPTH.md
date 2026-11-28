@@ -15,7 +15,7 @@ AI/ML · 传统ML · 中型
 | M5 | 试块核验 | 回放误差及可信区间 | `src/beamcure/cube_validation/service.py` | `tests/test_cube_validation.py` |
 | M6 | 配比变化 | 差异定位和外推审查 | `src/beamcure/recipe_shift/service.py` | `tests/test_recipe_shift.py` |
 | M7 | 压机复检 | 硬规则与额度分配 | `src/beamcure/retest_press/service.py` | `tests/test_retest_press.py` |
-| M8 | 拆模凭证 | 单据及额度证据 | `src/beamcure/casting_release/service.py` | `tests/test_casting_release.py` |
+| M8 | 拆模凭证 | 单据及额度证据，复算包与逐批验收 | `src/beamcure/casting_release/service.py`、`recompute.py` | `tests/test_casting_release.py`、`tests/test_recompute_package.py` |
 
 ## 深度登记
 
@@ -30,3 +30,9 @@ AI/ML · 传统ML · 中型
 | TRAP-44 | 校准样本不足 | 分派前转人工判读并保留原因 | `src/beamcure/cube_validation/service.py` | `tests/test_cube_validation.py::test_empty_calibration_requires_review` |
 | TRAP-53 | 单条推断与混批 | 复用冻结参数，各条估计完全一致 | `src/beamcure/strength_classifier/service.py` | `tests/test_strength_classifier.py::test_input_batch_invariance` |
 | TRAP-54 | 特征版本与模型不配对 | 拒绝继续推断并要求重拟合 | `src/beamcure/strength_classifier/service.py` | `tests/test_strength_classifier.py::test_mismatched_model_input_version_fails` |
+| TRAP-61 | 同一版次分次补齐 | 字段互补则合并为一张单，读数矛盾则整单隔离 | `src/beamcure/beam_register/service.py` | `tests/test_recompute_package.py::test_same_version_conflicting_installments_stay_isolated` |
+| TRAP-62 | 拆模凭证外发范围 | 只导复算包，训练、校准、回放实绩不得外发 | `src/beamcure/casting_release/recompute.py` | `tests/test_recompute_package.py::test_package_carries_no_training_or_calibration_actuals` |
+| TRAP-63 | 整单早签 | 未核批次只能待补件，整单签收必须拒绝 | `src/beamcure/casting_release/recompute.py` | `tests/test_recompute_package.py::test_early_signing_is_rejected_while_a_batch_is_unverified` |
+| TRAP-64 | 版次不符但同分 | 版次先于分值核对，同分也不能签收 | `src/beamcure/casting_release/recompute.py` | `tests/test_recompute_package.py::test_revision_mismatch_rejects_even_with_identical_score` |
+| TRAP-65 | 舍入把复压线两侧并列 | 阈值侧用未舍入分值判断 | `src/beamcure/casting_release/recompute.py` | `tests/test_recompute_package.py::test_rounding_cannot_level_the_two_sides_of_the_press_line` |
+| TRAP-66 | 补件重跑丢失已签结果 | 单批签收戳只依赖该批冻结事实，重跑可复现 | `src/beamcure/casting_release/recompute.py` | `tests/test_recompute_package.py::test_resigned_stamps_reproduce_after_supplement_rerun` |

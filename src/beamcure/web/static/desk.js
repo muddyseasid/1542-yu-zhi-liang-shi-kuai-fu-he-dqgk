@@ -220,11 +220,18 @@ byId('scenario').addEventListener('submit',async (event) => {
 });
 byId('save').addEventListener('click',() => {
     if (!ledger) return;
-    const content = new Blob([JSON.stringify(ledger,null,2)],{type:'application/json'});
+    // 拆模凭证只外发复算包：冻结的口径、分类器、试块校准与当班批次结果。
+    // 训练、校准和回放实绩留在工作台，不进入下载文件。
+    const parcel = ledger.recompute_package;
+    if (!parcel) {
+        appendStatus('本班凭证没有可下载的复算包',true);
+        return;
+    }
+    const content = new Blob([JSON.stringify(parcel,null,2)],{type:'application/json'});
     const url = URL.createObjectURL(content);
     const download = node('a');
     download.href = url;
-    download.download = `${code}-${ledger.run_id}.json`;
+    download.download = `${code}-recompute-${parcel.run_id}.json`;
     document.body.append(download);
     download.click();
     download.remove();

@@ -1,5 +1,6 @@
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import replace
 from decimal import Decimal, DecimalException
 from unicodedata import normalize
 
@@ -53,7 +54,12 @@ def registered_result(card, beginning):
     return normalized,actual
 
 
-def read_assay(source):
+def read_assay(source, *, least=4):
+    """解析一张量测单。
+
+    ``least`` 是单张单据最少需要携带的观测数，默认按规范要求四项。分次
+    补齐的补件单可能只带一两个字段，入站合并时会用更宽松的下限解析。
+    """
     if not isinstance(source,Mapping):
         raise MeasureIssue('row','OBJECT_REQUIRED')
     card=check_native_history(source)
@@ -74,10 +80,42 @@ def read_assay(source):
             remaining-=1
         else:
             values.append(number(measurement,field,lower,upper))
-    if remaining<4:
+    if remaining<least:
         raise MeasureIssue('measurements','TOO_FEW_MEASURES')
-    
+
     return BeamcureRecord(key,zone,beginning,reached,priority,deadline,actual,closed,*values)
+
+
+def _merge_installments(current):
+    """同一版次的分次量测合并为一张单。
+
+    同一张凭证的量测常分几次补齐：后到的分次单据只带新增字段，已交字段
+    留空。合并只补齐空缺项；任一字段在同一版次内出现两个不同读数则视为
+    同版冲突。返回值中的 ``consumed`` 是被合并掉的分次行，用于保持原始
+    行数守恒。
+    """
+    ordered = sorted(current.items(), key=lambda item: (item[1].received, item[1].signature()))
+    merged = ordered[0][1]
+    for field in FIELDS:
+        offered = {getattr(row, field) for _, row in ordered if getattr(row, field) is not None}
+        if len(offered) > 1:
+            return None, (), field
+        merged = replace(merged, **{field: offered.pop() if offered else None})
+    for field in ('cohort', 'day'):
+        offered = {getattr(row, field) for _, row in ordered}
+        if len(offered) > 1:
+            return None, (), field
+    # 结果字段允许只在其中一张分次单据上填写；已填写的读数之间必须一致。
+    for field in ('result_day', 'outcome'):
+        offered = {getattr(row, field) for _, row in ordered if getattr(row, field) is not None}
+        if len(offered) > 1:
+            return None, (), field
+        merged = replace(merged, **{field: offered.pop() if offered else None})
+    if {row.observed for _, row in ordered} != {True}:
+        return None, (), 'observed'
+    merged = replace(merged, received=max(row.received for _, row in ordered))
+    consumed = tuple(source for source, _ in ordered)
+    return merged, consumed, None
 
 
 def load_samples(batch, as_of):
@@ -90,9 +128,16 @@ def load_samples(batch, as_of):
         try:
             item=read_assay(row)
         except MeasureIssue as problem:
-            name=row.get('key','') if isinstance(row,Mapping) else ''
-            invalid[count]=Issue(count,str(name)[:64],problem.field,problem.code)
-            continue
+            if problem.code!='TOO_FEW_MEASURES':
+                name=row.get('key','') if isinstance(row,Mapping) else ''
+                invalid[count]=Issue(count,str(name)[:64],problem.field,problem.code)
+                continue
+            try:
+                item=read_assay(row,least=0)
+            except MeasureIssue as still_incomplete:
+                name=row.get('key','') if isinstance(row,Mapping) else ''
+                invalid[count]=Issue(count,str(name)[:64],still_incomplete.field,still_incomplete.code)
+                continue
         if item.received<=as_of:
             cutoff.setdefault(item.key,{})[count]=item
         else:
@@ -102,16 +147,50 @@ def load_samples(batch, as_of):
         high=max(val.revision for val in pending.values())
         current={number:row for number,row in pending.items() if row.revision==high}
         signatures={row.signature() for row in current.values()}
-        keep=None if len(signatures)!=1 else min(current,key=lambda p:(current[p].received,p))
-        if keep is not None:
+        older={number for number,row in pending.items() if row.revision<high}
+        keep=None
+        merged_into=set()
+        outcome=None
+        if len(signatures)==1:
+            candidate=min(current,key=lambda p:(current[p].received,p))
+            if _enough(current[candidate]):
+                keep=candidate
+                outcome='kept_single'
+            else:
+                outcome='too_few'
+        else:
+            combined, consumed, conflict=_merge_installments(current)
+            if combined is None:
+                outcome='conflict'
+            elif not _enough(combined):
+                outcome='too_few'
+            else:
+                keep=consumed[0]
+                accepted.append(combined)
+                merged_into=set(consumed[1:])
+                outcome='merged'
+        if outcome=='kept_single':
             accepted.append(current[keep])
         for source, row in pending.items():
             if source==keep:
                 continue
-            reason='CONFLICTING_REVISION' if keep is None else 'REPEATED_REVISION' if source in current else 'OLDER_REVISION'
-            invalid[source]=Issue(source,ticket,'revision',reason)
+            if source in merged_into:
+                reason, field='SUPPLEMENTAL_REVISION','revision'
+            elif source in older:
+                reason, field='OLDER_REVISION','revision'
+            elif outcome=='conflict':
+                reason, field='CONFLICTING_REVISION','revision'
+            elif outcome=='too_few':
+                reason, field='TOO_FEW_MEASURES','measurements'
+            else:
+                reason, field='REPEATED_REVISION','revision'
+            invalid[source]=Issue(source,ticket,field,reason)
     accepted.sort(key=lambda item:(item.day,item.key))
     return DecodeResult(tuple(accepted),tuple(invalid[i] for i in sorted(invalid)),count)
+
+
+def _enough(record):
+    return sum(getattr(record,field) is not None for field in FIELDS)>=4
 
 
 def profile_intake(batch):
